@@ -85,7 +85,8 @@
         <label style="font-size: 13px; display: flex; align-items: center; gap: 4px; cursor: pointer;">
           <input type="checkbox" id="auto-toggle" checked>置いたら R / B を自動で交代
         </label>
-        <p class="note">k 段目のボードは (横−k+1)×(縦−k+1) マスです。選んだ段の置き場所（白い丸）をクリックすると置けます。x は左から何列目、z は手前から何行目（各段のボードの左下が 1,1）です。</p>
+        <div id="slot-info" class="note"></div>
+        <p class="note">白い丸をクリックすると置けます。2段目以上は、下の段の隣り合う2×2の4か所が全て埋まっている場所だけに置けます。その4つのうち3つ以上が同じ色なら、その色のコマが自動で置かれます（棋譜には記録されません）。<br>x は左から何列目、z は手前から何行目（各段のボードの左下が 1,1）です。</p>
         <button id="undo-btn">最後の1手を削除</button>
         <button id="clear-btn">全部消す</button>
         <hr>

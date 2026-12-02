@@ -27,27 +27,107 @@ scene.add(dirLight);
 
 // ============================================================
 // 2. 状態
-//   moves: 棋譜（内部は 0 始まり。テキスト入出力では 1 始まり）
+//   moves: 棋譜（プレイヤーが置いた手のみ。内部は 0 始まり、テキスト入出力では 1 始まり）
 //   step : 現在表示している手数（0 〜 moves.length）
+//   state: 先頭 step 手ぶんを再生した盤面（自動配置のコマを含む）
 // ============================================================
 let sizeM = 5; // 横のマス数（x 方向）
 let sizeN = 5; // 縦のマス数（z 方向）
 let moves = []; // { k, x, z, c }
 let step = 0;
+let state = { map: new Map(), pieces: [] };
 let playTimer = null;
 
 const COLORS = { R: 0xff3333, B: 0x3333ff, G: 0x33ff33 };
 const colorOf = (c) => COLORS[c] ?? 0xffffff;
 
 // ============================================================
-// 3. 盤面・コマの描画
+// 3. ルール
+//   ・k 段目のボードは (sizeM-k+1)×(sizeN-k+1) マス。x,z はそのボードの左下から 0 始まり
+//   ・k ≥ 2 の (x,z) は、下の段の (x,z),(x+1,z),(x,z+1),(x+1,z+1) が全て埋まっていれば置ける
+//   ・その4つのうち3つ以上が同じ色なら、その色のコマが自動で置かれる（連鎖あり）
+// ============================================================
+const key = (k, x, z) => `${k},${x},${z}`;
+const maxLevel = () => Math.min(sizeM, sizeN);
+
+function isInBounds(k, x, z) {
+  return (
+    Number.isInteger(k) && Number.isInteger(x) && Number.isInteger(z) &&
+    k >= 1 && k <= maxLevel() && x >= 0 && z >= 0 &&
+    x + k - 1 < sizeM && z + k - 1 < sizeN
+  );
+}
+
+function supportsOf(k, x, z) {
+  return [
+    key(k - 1, x, z), key(k - 1, x + 1, z),
+    key(k - 1, x, z + 1), key(k - 1, x + 1, z + 1),
+  ];
+}
+
+function canPlace(k, x, z, map) {
+  if (!isInBounds(k, x, z) || map.has(key(k, x, z))) return false;
+  if (k === 1) return true;
+  return supportsOf(k, x, z).every((s) => map.has(s));
+}
+
+// 3つ以上が同じ色ならその色を返す
+function majorityColor(supports) {
+  const counts = {};
+  for (const p of supports) counts[p.c] = (counts[p.c] || 0) + 1;
+  return Object.keys(counts).find((c) => counts[c] >= 3) ?? null;
+}
+
+// 先頭 upto 手を順に置いたときの盤面を作る
+function simulate(upto) {
+  const map = new Map();
+  const pieces = [];
+  const put = (k, x, z, c, moveIndex, auto) => {
+    const p = { k, x, z, c, moveIndex, auto };
+    map.set(key(k, x, z), p);
+    pieces.push(p);
+  };
+
+  for (let i = 0; i < upto; i++) {
+    const m = moves[i];
+    put(m.k, m.x, m.z, m.c, i, false);
+
+    // 自動配置を、置ける場所がなくなるまで繰り返す（上の段へ連鎖する）
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (let k = 2; k <= maxLevel(); k++) {
+        for (let x = 0; x <= sizeM - k; x++) {
+          for (let z = 0; z <= sizeN - k; z++) {
+            if (map.has(key(k, x, z))) continue;
+            const sup = supportsOf(k, x, z).map((s) => map.get(s));
+            if (sup.some((p) => !p)) continue;
+            const c = majorityColor(sup);
+            if (c) {
+              put(k, x, z, c, i, true);
+              changed = true;
+            }
+          }
+        }
+      }
+    }
+  }
+  return { map, pieces };
+}
+
+// ============================================================
+// 4. 盤面・コマの描画
 // ============================================================
 const boardGroup = new THREE.Group();
 const piecesGroup = new THREE.Group();
+const slotGroup = new THREE.Group();
 scene.add(boardGroup);
 scene.add(piecesGroup);
+scene.add(slotGroup);
 
 const sphereGeometry = new THREE.SphereGeometry(0.5, 32, 32);
+const slotGeometry = new THREE.CylinderGeometry(0.35, 0.35, 0.04, 24);
+const slotMaterial = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.25, depthWrite: false });
 let boardGeometry = null;
 let boardMaterial = null;
 
@@ -60,32 +140,29 @@ function piecePosition(k, x, z) {
   );
 }
 
-// 選択中の段の「置き場所」マーカー（クリック判定用）
-const slotGroup = new THREE.Group();
-scene.add(slotGroup);
-const slotGeometry = new THREE.CylinderGeometry(0.35, 0.35, 0.04, 24);
-const slotMaterial = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.25, depthWrite: false });
-
-// k 段目のボードは (横 sizeM-k+1) × (縦 sizeN-k+1) マス
-function rebuildSlots() {
-  while (slotGroup.children.length > 0) slotGroup.remove(slotGroup.children[0]);
-  const k = parseInt(kSelect.value, 10) || 1;
-  for (let x = 0; x <= sizeM - k; x++) {
-    for (let z = 0; z <= sizeN - k; z++) {
-      const slot = new THREE.Mesh(slotGeometry, slotMaterial);
-      slot.position.copy(piecePosition(k, x, z));
-      slot.userData = { x, z };
-      slotGroup.add(slot);
-    }
-  }
-}
-
 function clearPieces() {
   while (piecesGroup.children.length > 0) {
     const obj = piecesGroup.children[0];
     obj.material.dispose(); // ジオメトリは共有なので破棄しない
     piecesGroup.remove(obj);
   }
+}
+
+// 選んでいる段で、いま置ける場所だけにマーカーを出す（クリック判定にも使う）
+function rebuildSlots() {
+  while (slotGroup.children.length > 0) slotGroup.remove(slotGroup.children[0]);
+  const k = parseInt(kSelect.value, 10) || 1;
+  for (let x = 0; x <= sizeM - k; x++) {
+    for (let z = 0; z <= sizeN - k; z++) {
+      if (!canPlace(k, x, z, state.map)) continue;
+      const slot = new THREE.Mesh(slotGeometry, slotMaterial);
+      slot.position.copy(piecePosition(k, x, z));
+      slot.userData = { x, z };
+      slotGroup.add(slot);
+    }
+  }
+  slotInfo.textContent =
+    slotGroup.children.length === 0 ? `${k}段目にはいま置ける場所がありません。` : '';
 }
 
 function createBoard(m, n) {
@@ -103,7 +180,6 @@ function createBoard(m, n) {
     for (let z = 0; z < n; z++) {
       const cube = new THREE.Mesh(boardGeometry, boardMaterial);
       cube.position.set(x - (m - 1) / 2, 0, -z + (n - 1) / 2);
-      cube.userData = { x, z }; // クリック判定用にマス座標を持たせる
       boardGroup.add(cube);
     }
   }
@@ -112,36 +188,37 @@ function createBoard(m, n) {
   moves = [];
   step = 0;
   refreshKOptions();
-  rebuildSlots();
   hideGhost();
   renderPieces();
 }
 
-// moves の先頭 step 手ぶんだけコマを並べ直す
+// moves の先頭 step 手ぶんのコマ（自動配置を含む）を並べ直す
 function renderPieces() {
+  state = simulate(step);
   clearPieces();
-  for (let i = 0; i < step; i++) {
-    const { k, x, z, c } = moves[i];
-    const hex = colorOf(c);
+  for (const p of state.pieces) {
+    const hex = colorOf(p.c);
     const material = new THREE.MeshStandardMaterial({ color: hex, roughness: 0.2, metalness: 0.1 });
-    if (i === step - 1) {
-      // 直前の1手を少し光らせて分かりやすくする
+    if (p.moveIndex === step - 1) {
+      // 直前の1手（とそれで自動配置されたコマ）を少し光らせる
       material.emissive = new THREE.Color(hex);
       material.emissiveIntensity = 0.35;
     }
     const mesh = new THREE.Mesh(sphereGeometry, material);
-    mesh.position.copy(piecePosition(k, x, z));
+    mesh.position.copy(piecePosition(p.k, p.x, p.z));
     piecesGroup.add(mesh);
   }
+  rebuildSlots();
   updateUI();
 }
 
 // ============================================================
-// 4. UI 要素
+// 5. UI 要素
 // ============================================================
 const sizeMSelect = document.getElementById('board-m-select');
 const sizeNSelect = document.getElementById('board-n-select');
 const kSelect = document.getElementById('piece-k-select');
+const slotInfo = document.getElementById('slot-info');
 const autoToggle = document.getElementById('auto-toggle');
 const cuiInput = document.getElementById('cui-input');
 const statusEl = document.getElementById('status');
@@ -165,7 +242,7 @@ function setStatus(msg) {
 // k の選択肢は盤面の小さい方の辺まで
 function refreshKOptions() {
   const prev = parseInt(kSelect.value, 10) || 1;
-  const max = Math.min(sizeM, sizeN);
+  const max = maxLevel();
   kSelect.innerHTML = '';
   for (let k = 1; k <= max; k++) {
     const opt = document.createElement('option');
@@ -188,29 +265,12 @@ function updateUI() {
 }
 
 // ============================================================
-// 5. 棋譜の入出力
+// 6. 棋譜の入出力（自動配置のコマは棋譜に含めない）
 // ============================================================
 function exportText() {
   const header = `size=${sizeM}x${sizeN}`;
   const body = moves.map((m) => `${m.k},${m.x + 1},${m.z + 1},${m.c}`);
   return [header, ...body].join('\n');
-}
-
-// k 段目のボードは (sizeM-k+1)×(sizeN-k+1) マス。x,z はそのボードの左下から 0 始まり
-function isInBounds(k, x, z) {
-  return (
-    Number.isInteger(k) && Number.isInteger(x) && Number.isInteger(z) &&
-    k >= 1 && x >= 0 && z >= 0 &&
-    x + k - 1 < sizeM && z + k - 1 < sizeN
-  );
-}
-
-function isOccupied(k, x, z, upto = moves.length) {
-  for (let i = 0; i < upto; i++) {
-    const m = moves[i];
-    if (m.k === k && m.x === x && m.z === z) return true;
-  }
-  return false;
 }
 
 function loadKifu(text) {
@@ -234,7 +294,7 @@ function loadKifu(text) {
 
   const loaded = [];
   const skipped = [];
-  moves = [];
+  moves = loaded; // simulate は moves を見るので、読み込み中のリストを指しておく
 
   for (const token of tokens) {
     if (/^size=/i.test(token)) continue;
@@ -246,22 +306,22 @@ function loadKifu(text) {
     const z = parseInt(parts[2], 10) - 1;
     const c = parts[3].trim().toUpperCase();
 
-    if (!isInBounds(k, x, z) || isOccupied(k, x, z, loaded.length) || !c) {
+    // ここまでの手を再生した盤面で、置ける手かどうかを確かめる
+    const { map } = simulate(loaded.length);
+    if (!c || !canPlace(k, x, z, map)) {
       skipped.push(token);
       continue;
     }
     loaded.push({ k, x, z, c });
-    moves = loaded; // isOccupied は moves を見るので同期しておく
   }
 
-  moves = loaded;
   step = moves.length;
   renderPieces();
 
   setStatus(
     skipped.length === 0
       ? `${moves.length}手を読み込みました。`
-      : `${moves.length}手を読み込み、${skipped.length}件を無視しました: ${skipped.slice(0, 3).join(' ')}${skipped.length > 3 ? ' …' : ''}`
+      : `${moves.length}手を読み込み、置けない手 ${skipped.length}件を無視しました: ${skipped.slice(0, 3).join(' ')}${skipped.length > 3 ? ' …' : ''}`
   );
 }
 
@@ -269,12 +329,11 @@ async function copyKifu() {
   const text = exportText();
   try {
     await navigator.clipboard.writeText(text);
-    setStatus('棋譜をコピーしました。');
   } catch {
     cuiInput.select();
     document.execCommand('copy');
-    setStatus('棋譜をコピーしました。');
   }
+  setStatus('棋譜をコピーしました。');
 }
 
 function downloadKifu() {
@@ -288,7 +347,7 @@ function downloadKifu() {
 }
 
 // ============================================================
-// 6. 再生
+// 7. 再生
 // ============================================================
 function stopPlayback() {
   if (playTimer) {
@@ -322,7 +381,7 @@ function goTo(n) {
 }
 
 // ============================================================
-// 7. クリックでコマを置く
+// 8. クリックでコマを置く
 // ============================================================
 const raycaster = new THREE.Raycaster();
 const pointer = new THREE.Vector2();
@@ -352,13 +411,13 @@ function hideGhost() {
 }
 
 function updateGhost() {
-  if (!hoverCell) { ghost.visible = false; return; }
   const k = selectedK();
-  const { x, z } = hoverCell;
-  const occupied = isOccupied(k, x, z, step);
-  ghost.position.copy(piecePosition(k, x, z));
-  ghostMaterial.color.setHex(occupied ? 0x888888 : colorOf(selectedColor()));
-  ghostMaterial.opacity = occupied ? 0.2 : 0.45;
+  if (!hoverCell || !canPlace(k, hoverCell.x, hoverCell.z, state.map)) {
+    ghost.visible = false;
+    return;
+  }
+  ghost.position.copy(piecePosition(k, hoverCell.x, hoverCell.z));
+  ghostMaterial.color.setHex(colorOf(selectedColor()));
   ghost.visible = true;
 }
 
@@ -367,11 +426,7 @@ function placePiece(cell) {
   const { x, z } = cell;
   const c = selectedColor();
 
-  if (!isInBounds(k, x, z)) return;
-  if (isOccupied(k, x, z, step)) {
-    setStatus('その位置にはすでにコマがあります。');
-    return;
-  }
+  if (!canPlace(k, x, z, state.map)) return;
 
   stopPlayback();
   // 途中の手から置いた場合は、それ以降の手を捨てて分岐する
@@ -384,8 +439,10 @@ function placePiece(cell) {
     document.querySelector(`input[name="piece-color"][value="${next}"]`).checked = true;
   }
 
-  setStatus('');
   renderPieces();
+
+  const autoCount = state.pieces.filter((p) => p.auto && p.moveIndex === step - 1).length;
+  setStatus(autoCount > 0 ? `3つ以上が同じ色だったため、コマが自動で ${autoCount} 個置かれました。` : '');
   updateGhost();
 }
 
@@ -410,7 +467,7 @@ renderer.domElement.addEventListener('pointermove', (e) => {
 renderer.domElement.addEventListener('pointerleave', hideGhost);
 
 // ============================================================
-// 8. イベント登録
+// 9. イベント登録
 // ============================================================
 function handleSizeChange() {
   createBoard(parseInt(sizeMSelect.value, 10), parseInt(sizeNSelect.value, 10));
@@ -430,6 +487,7 @@ document.getElementById('undo-btn').addEventListener('click', () => {
   stopPlayback();
   moves.pop();
   step = Math.min(step, moves.length);
+  setStatus('');
   renderPieces();
 });
 document.getElementById('clear-btn').addEventListener('click', () => {
@@ -451,7 +509,7 @@ speedSelect.addEventListener('change', () => {
 });
 
 // ============================================================
-// 9. 初期化・アニメーションループ
+// 10. 初期化・アニメーションループ
 // ============================================================
 createBoard(5, 5); // 初期盤面サイズは5x5
 
