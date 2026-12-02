@@ -38,7 +38,8 @@ let step = 0;
 let state = { map: new Map(), pieces: [] };
 let playTimer = null;
 
-const COLORS = { R: 0xff3333, B: 0x3333ff, G: 0x33ff33 };
+const NEUTRAL = 'N'; // 中立コマ（どちらのプレイヤーのものでもない）
+const COLORS = { R: 0xff3333, B: 0x3333ff, G: 0x33ff33, [NEUTRAL]: 0xdddddd };
 const colorOf = (c) => COLORS[c] ?? 0xffffff;
 
 // ============================================================
@@ -46,6 +47,7 @@ const colorOf = (c) => COLORS[c] ?? 0xffffff;
 //   ・k 段目のボードは (sizeM-k+1)×(sizeN-k+1) マス。x,z はそのボードの左下から 0 始まり
 //   ・k ≥ 2 の (x,z) は、下の段の (x,z),(x+1,z),(x,z+1),(x+1,z+1) が全て埋まっていれば置ける
 //   ・その4つのうち3つ以上が同じ色なら、その色のコマが自動で置かれる（連鎖あり）
+//   ・横も縦も奇数の盤面では、開始時に1段目の中央へ中立コマが置かれる（どの色にも数えない）
 // ============================================================
 const key = (k, x, z) => `${k},${x},${z}`;
 const maxLevel = () => Math.min(sizeM, sizeN);
@@ -74,7 +76,10 @@ function canPlace(k, x, z, map) {
 // 3つ以上が同じ色ならその色を返す
 function majorityColor(supports) {
   const counts = {};
-  for (const p of supports) counts[p.c] = (counts[p.c] || 0) + 1;
+  for (const p of supports) {
+    if (p.c === NEUTRAL) continue; // 中立コマはどちらの色にも数えない
+    counts[p.c] = (counts[p.c] || 0) + 1;
+  }
   return Object.keys(counts).find((c) => counts[c] >= 3) ?? null;
 }
 
@@ -87,6 +92,11 @@ function simulate(upto) {
     map.set(key(k, x, z), p);
     pieces.push(p);
   };
+
+  // 奇数×奇数の盤面は、1段目の中央に中立コマを置いてから始める
+  if (sizeM % 2 === 1 && sizeN % 2 === 1) {
+    put(1, (sizeM - 1) / 2, (sizeN - 1) / 2, NEUTRAL, -1, false);
+  }
 
   for (let i = 0; i < upto; i++) {
     const m = moves[i];
@@ -198,7 +208,7 @@ function renderPieces() {
   for (const p of state.pieces) {
     const hex = colorOf(p.c);
     const material = new THREE.MeshStandardMaterial({ color: hex, roughness: 0.2, metalness: 0.1 });
-    if (p.moveIndex === step - 1) {
+    if (p.moveIndex >= 0 && p.moveIndex === step - 1) {
       // 直前の1手（とそれで自動配置されたコマ）を少し光らせる
       material.emissive = new THREE.Color(hex);
       material.emissiveIntensity = 0.35;
@@ -291,7 +301,7 @@ function loadKifu(text) {
 
     // ここまでの手を再生した盤面で、置ける手かどうかを確かめる
     const { map } = simulate(loaded.length);
-    if (!c || !canPlace(k, x, z, map)) {
+    if (!c || c === NEUTRAL || !canPlace(k, x, z, map)) {
       skipped.push(token);
       continue;
     }
