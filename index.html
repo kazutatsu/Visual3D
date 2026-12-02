@@ -1,16 +1,30 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="ja">
 <head>
     <meta charset="utf-8">
     <title>UpperHand 3D Visualizer</title>
     <style>
         body { margin: 0; overflow: hidden; display: flex; font-family: sans-serif; }
-        #sidebar { width: 300px; background: #f0f0f0; padding: 20px; box-sizing: border-box; display: flex; flex-direction: column; gap: 10px; z-index: 10; }
+        #sidebar { width: 320px; flex-shrink: 0; height: 100vh; overflow-y: auto; background: #f0f0f0; padding: 20px; box-sizing: border-box; display: flex; flex-direction: column; gap: 10px; z-index: 10; }
+        #sidebar h3 { margin: 0; }
+        #sidebar hr { width: 100%; border: none; border-top: 1px solid #ccc; margin: 4px 0; }
         #canvas-container { flex-grow: 1; height: 100vh; }
-        textarea { width: 100%; height: 100px; resize: none; }
-        select, button { padding: 8px; font-size: 14px; cursor: pointer; }
+        textarea { width: 100%; height: 120px; resize: vertical; box-sizing: border-box; font-family: monospace; }
+        select, button, input[type="number"] { padding: 8px; font-size: 14px; cursor: pointer; }
+        button:disabled { cursor: default; opacity: 0.4; }
         .size-container { display: flex; gap: 10px; align-items: center; }
         .size-container div { display: flex; flex-direction: column; gap: 5px; flex: 1; }
+        .section-label { font-weight: bold; font-size: 13px; }
+        .row { display: flex; gap: 6px; align-items: center; }
+        .row > button { flex: 1; }
+        .row > select { flex: 1; }
+        .color-options { display: flex; gap: 12px; font-size: 14px; }
+        .color-options label { display: flex; align-items: center; gap: 4px; cursor: pointer; }
+        .swatch { display: inline-block; width: 12px; height: 12px; border-radius: 50%; }
+        #step-slider { width: 100%; }
+        #step-label { text-align: center; font-size: 13px; color: #333; }
+        #status { min-height: 1.2em; font-size: 12px; color: #a33; }
+        .note { font-size: 12px; color: #666; margin: 0; }
     </style>
     <script type="importmap">
         {
@@ -24,10 +38,11 @@
 <body>
 <div id="sidebar">
         <h3>UpperHand 3D</h3>
-        <label for="board-size-select">盤面サイズ:</label>
+
+        <div class="section-label">盤面サイズ</div>
         <div class="size-container">
           <div>
-            <label style="font-size: 12px; color: #555;">縦のマス数</label>
+            <label for="board-n-select" style="font-size: 12px; color: #555;">縦のマス数</label>
             <select id="board-n-select">
               <option value="1">1</option>
               <option value="2">2</option>
@@ -41,7 +56,7 @@
             </select>
           </div>
           <div>
-            <label style="font-size: 12px; color: #555;">横のマス数</label>
+            <label for="board-m-select" style="font-size: 12px; color: #555;">横のマス数</label>
             <select id="board-m-select">
               <option value="1">1</option>
               <option value="2">2</option>
@@ -57,11 +72,53 @@
         </div>
         <hr>
 
-        <label>盤面テキスト入力:k,x,z,c</label>
-        <textarea id="cui-input" placeholder="例: 1,1,1,R&#10;2,1,1,B"></textarea>
-        <button id="apply-btn">盤面に反映</button>
+        <div class="section-label">コマを置く</div>
+        <div class="row">
+          <label for="piece-k-select" style="font-size: 13px;">段 k</label>
+          <select id="piece-k-select"></select>
+        </div>
+        <div class="color-options">
+          <label><input type="radio" name="piece-color" value="R" checked><span class="swatch" style="background:#ff3333"></span>R</label>
+          <label><input type="radio" name="piece-color" value="B"><span class="swatch" style="background:#3333ff"></span>B</label>
+          <label><input type="radio" name="piece-color" value="G"><span class="swatch" style="background:#33ff33"></span>G</label>
+        </div>
+        <label style="font-size: 13px; display: flex; align-items: center; gap: 4px; cursor: pointer;">
+          <input type="checkbox" id="auto-toggle" checked>置いたら R / B を自動で交代
+        </label>
+        <p class="note">k 段目のボードは (横−k+1)×(縦−k+1) マスです。選んだ段の置き場所（白い丸）をクリックすると置けます。x は左から何列目、z は手前から何行目（各段のボードの左下が 1,1）です。</p>
+        <button id="undo-btn">最後の1手を削除</button>
+        <button id="clear-btn">全部消す</button>
         <hr>
-        <p style="font-size: 12px; color: #666;">※右側の画面をドラッグすると視点を回転できます。</p>
+
+        <div class="section-label">棋譜の再生</div>
+        <div class="row">
+          <button id="first-btn" title="最初へ">⏮</button>
+          <button id="prev-btn" title="1手戻る">◀</button>
+          <button id="play-btn" title="再生 / 停止">▶ 再生</button>
+          <button id="next-btn" title="1手進む">▶|</button>
+          <button id="last-btn" title="最後へ">⏭</button>
+        </div>
+        <input type="range" id="step-slider" min="0" max="0" value="0">
+        <div id="step-label">0 / 0 手</div>
+        <div class="row">
+          <label for="speed-select" style="font-size: 13px;">再生速度</label>
+          <select id="speed-select">
+            <option value="2000">遅い (2秒)</option>
+            <option value="1000" selected>普通 (1秒)</option>
+            <option value="400">速い (0.4秒)</option>
+          </select>
+        </div>
+        <hr>
+
+        <div class="section-label">棋譜テキスト（k,x,z,c を1手ずつ）</div>
+        <textarea id="cui-input" placeholder="例:&#10;size=5x5&#10;1,1,1,R&#10;2,1,1,B"></textarea>
+        <button id="apply-btn">棋譜を読み込む</button>
+        <div class="row">
+          <button id="copy-btn">コピー</button>
+          <button id="download-btn">ダウンロード</button>
+        </div>
+        <div id="status"></div>
+        <p class="note">※右側の画面をドラッグすると視点を回転できます。<br>※先頭の size=横x縦 は省略できます。</p>
     </div>
 
     <div id="canvas-container"></div>
