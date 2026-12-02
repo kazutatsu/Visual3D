@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 
 // バージョン表記（更新するときはここだけ書き換える）
-const VERSION = '0.2.3';
+const VERSION = '0.2.4';
 const VERSION_DATE = '2026-12-02';
 document.getElementById('version').textContent = `UpperHand 3D Visualizer v${VERSION} (${VERSION_DATE})`;
 
