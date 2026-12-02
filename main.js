@@ -151,18 +151,18 @@ function clearPieces() {
 // 選んでいる段で、いま置ける場所だけにマーカーを出す（クリック判定にも使う）
 function rebuildSlots() {
   while (slotGroup.children.length > 0) slotGroup.remove(slotGroup.children[0]);
-  const k = parseInt(kSelect.value, 10) || 1;
-  for (let x = 0; x <= sizeM - k; x++) {
-    for (let z = 0; z <= sizeN - k; z++) {
-      if (!canPlace(k, x, z, state.map)) continue;
-      const slot = new THREE.Mesh(slotGeometry, slotMaterial);
-      slot.position.copy(piecePosition(k, x, z));
-      slot.userData = { x, z };
-      slotGroup.add(slot);
+  for (let k = 1; k <= maxLevel(); k++) {
+    for (let x = 0; x <= sizeM - k; x++) {
+      for (let z = 0; z <= sizeN - k; z++) {
+        if (!canPlace(k, x, z, state.map)) continue;
+        const slot = new THREE.Mesh(slotGeometry, slotMaterial);
+        slot.position.copy(piecePosition(k, x, z));
+        slot.userData = { k, x, z };
+        slotGroup.add(slot);
+      }
     }
   }
-  slotInfo.textContent =
-    slotGroup.children.length === 0 ? `${k}段目にはいま置ける場所がありません。` : '';
+  slotInfo.textContent = slotGroup.children.length === 0 ? 'いま置ける場所がありません。' : '';
 }
 
 function createBoard(m, n) {
@@ -187,7 +187,6 @@ function createBoard(m, n) {
   controls.target.set(0, 0, 0);
   moves = [];
   step = 0;
-  refreshKOptions();
   hideGhost();
   renderPieces();
 }
@@ -217,7 +216,6 @@ function renderPieces() {
 // ============================================================
 const sizeMSelect = document.getElementById('board-m-select');
 const sizeNSelect = document.getElementById('board-n-select');
-const kSelect = document.getElementById('piece-k-select');
 const slotInfo = document.getElementById('slot-info');
 const autoToggle = document.getElementById('auto-toggle');
 const cuiInput = document.getElementById('cui-input');
@@ -233,24 +231,9 @@ const stepLabel = document.getElementById('step-label');
 const speedSelect = document.getElementById('speed-select');
 
 const selectedColor = () => document.querySelector('input[name="piece-color"]:checked').value;
-const selectedK = () => parseInt(kSelect.value, 10);
 
 function setStatus(msg) {
   statusEl.textContent = msg;
-}
-
-// k の選択肢は盤面の小さい方の辺まで
-function refreshKOptions() {
-  const prev = parseInt(kSelect.value, 10) || 1;
-  const max = maxLevel();
-  kSelect.innerHTML = '';
-  for (let k = 1; k <= max; k++) {
-    const opt = document.createElement('option');
-    opt.value = String(k);
-    opt.textContent = String(k);
-    kSelect.appendChild(opt);
-  }
-  kSelect.value = String(Math.min(prev, max));
 }
 
 function updateUI() {
@@ -394,7 +377,7 @@ const ghost = new THREE.Mesh(sphereGeometry, ghostMaterial);
 ghost.visible = false;
 scene.add(ghost);
 
-let hoverCell = null; // { x, z }
+let hoverCell = null; // { k, x, z }
 
 function pickCell(event) {
   const rect = renderer.domElement.getBoundingClientRect();
@@ -402,7 +385,7 @@ function pickCell(event) {
   pointer.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
   raycaster.setFromCamera(pointer, camera);
   const hit = raycaster.intersectObjects(slotGroup.children, false)[0];
-  return hit ? { x: hit.object.userData.x, z: hit.object.userData.z } : null;
+  return hit ? { ...hit.object.userData } : null; // { k, x, z }
 }
 
 function hideGhost() {
@@ -411,19 +394,17 @@ function hideGhost() {
 }
 
 function updateGhost() {
-  const k = selectedK();
-  if (!hoverCell || !canPlace(k, hoverCell.x, hoverCell.z, state.map)) {
+  if (!hoverCell || !canPlace(hoverCell.k, hoverCell.x, hoverCell.z, state.map)) {
     ghost.visible = false;
     return;
   }
-  ghost.position.copy(piecePosition(k, hoverCell.x, hoverCell.z));
+  ghost.position.copy(piecePosition(hoverCell.k, hoverCell.x, hoverCell.z));
   ghostMaterial.color.setHex(colorOf(selectedColor()));
   ghost.visible = true;
 }
 
 function placePiece(cell) {
-  const k = selectedK();
-  const { x, z } = cell;
+  const { k, x, z } = cell;
   const c = selectedColor();
 
   if (!canPlace(k, x, z, state.map)) return;
@@ -476,7 +457,6 @@ function handleSizeChange() {
 sizeMSelect.addEventListener('change', handleSizeChange);
 sizeNSelect.addEventListener('change', handleSizeChange);
 
-kSelect.addEventListener('change', () => { rebuildSlots(); hideGhost(); });
 document.querySelectorAll('input[name="piece-color"]').forEach((r) => r.addEventListener('change', updateGhost));
 
 document.getElementById('apply-btn').addEventListener('click', () => loadKifu(cuiInput.value));
