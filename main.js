@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 
 // バージョン表記（更新するときはここだけ書き換える）
-const VERSION = '0.2.0';
+const VERSION = '0.2.2';
 const VERSION_DATE = '2026-12-02';
 document.getElementById('version').textContent = `UpperHand 3D Visualizer v${VERSION} (${VERSION_DATE})`;
 
@@ -235,6 +235,7 @@ const slotInfo = document.getElementById('slot-info');
 const autoToggle = document.getElementById('auto-toggle');
 const cuiInput = document.getElementById('cui-input');
 const statusEl = document.getElementById('status');
+const tikzOutput = document.getElementById('tikz-output');
 
 const firstBtn = document.getElementById('first-btn');
 const prevBtn = document.getElementById('prev-btn');
@@ -260,6 +261,7 @@ function updateUI() {
   playBtn.disabled = moves.length === 0;
   playBtn.textContent = playTimer ? '⏸ 停止' : '▶ 再生';
   cuiInput.value = exportText();
+  tikzOutput.value = exportTikz();
 }
 
 // ============================================================
@@ -323,45 +325,81 @@ function loadKifu(text) {
   );
 }
 
-async function copyText(text, message) {
-  try {
-    await navigator.clipboard.writeText(text);
-  } catch {
-    // クリップボード API が使えない環境向けの代替手段
-    const tmp = document.createElement('textarea');
-    tmp.value = text;
-    document.body.appendChild(tmp);
-    tmp.select();
-    document.execCommand('copy');
-    tmp.remove();
-  }
-  setStatus(message);
+// ボタンの文字を一時的に変えて、押した結果をその場で見せる
+function flash(btn, label) {
+  if (!btn) return;
+  if (btn.dataset.label === undefined) btn.dataset.label = btn.textContent;
+  btn.textContent = label;
+  clearTimeout(btn._flashTimer);
+  btn._flashTimer = setTimeout(() => { btn.textContent = btn.dataset.label; }, 1500);
 }
 
-function downloadText(text, filename) {
-  const blob = new Blob([text + '\n'], { type: 'text/plain' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  a.click();
-  URL.revokeObjectURL(url);
+// クリップボードへコピー。成功したかどうかを返す
+async function copyText(text) {
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // 下の代替手段を試す
+  }
+  const tmp = document.createElement('textarea');
+  tmp.value = text;
+  tmp.style.position = 'fixed';
+  tmp.style.opacity = '0';
+  document.body.appendChild(tmp);
+  tmp.select();
+  let ok = false;
+  try {
+    ok = document.execCommand('copy');
+  } catch {
+    ok = false;
+  }
+  tmp.remove();
+  return ok;
+}
+
+async function copyWithFeedback(text, btn, doneMessage) {
+  const ok = await copyText(text);
+  flash(btn, ok ? 'コピーしました ✓' : 'コピー失敗');
+  setStatus(ok ? doneMessage : 'このページからはコピーできませんでした。テキスト欄を選んで手動でコピーしてください。');
+}
+
+function downloadText(text, filename, btn) {
+  try {
+    const blob = new Blob([text + '\n'], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a); // 一部のブラウザでは DOM に載せないと動かない
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000); // すぐ破棄すると保存が中断されることがある
+    flash(btn, '保存を実行 ✓');
+    setStatus(`${filename} の保存を実行しました。保存されない場合は、ブラウザがダウンロードを止めている可能性があります。`);
+  } catch (err) {
+    flash(btn, '保存失敗');
+    setStatus('保存に失敗しました。テキスト欄を選んで手動でコピーしてください。');
+    console.error(err);
+  }
 }
 
 // ------------------------------------------------------------
 // TikZ 出力
 //   \putstone{k}{x}{z}{手数}{色}
 //   連鎖（自動配置）で置かれたコマは、きっかけになった手の手数に ' を付ける（例: 4'）
-//   中立コマは出力しない（\drawboard 側で描く前提）
+//   中立コマは手数を空にし、色は gray で、最初に出力する（例: \putstone{1}{3}{3}{}{gray}）
 // ------------------------------------------------------------
-const TIKZ_COLORS = { R: 'black', B: 'white', G: 'gray' };
+const TIKZ_COLORS = { R: 'black', B: 'white', G: 'gray', [NEUTRAL]: 'gray' };
 
 function exportTikz() {
   const { pieces } = simulate(moves.length);
   const stones = pieces
-    .filter((p) => p.moveIndex >= 0) // 中立コマは除く
     .map((p) => {
-      const label = `${p.moveIndex + 1}${p.auto ? "'" : ''}`;
+      // 中立コマ（moveIndex が -1）は手数を空にする
+      const label = p.moveIndex < 0 ? '' : `${p.moveIndex + 1}${p.auto ? "'" : ''}`;
       const color = TIKZ_COLORS[p.c] ?? 'gray';
       return `      \\putstone{${p.k}}{${p.x + 1}}{${p.z + 1}}{${label}}{${color}}`;
     });
@@ -515,10 +553,14 @@ sizeNSelect.addEventListener('change', handleSizeChange);
 document.querySelectorAll('input[name="piece-color"]').forEach((r) => r.addEventListener('change', updateGhost));
 
 document.getElementById('apply-btn').addEventListener('click', () => loadKifu(cuiInput.value));
-document.getElementById('copy-btn').addEventListener('click', () => copyText(exportText(), '棋譜をコピーしました。'));
-document.getElementById('download-btn').addEventListener('click', () => downloadText(exportText(), 'upperhand-kifu.txt'));
-document.getElementById('tikz-copy-btn').addEventListener('click', () => copyText(exportTikz(), 'TikZ をコピーしました。'));
-document.getElementById('tikz-download-btn').addEventListener('click', () => downloadText(exportTikz(), 'upperhand-kifu.tex'));
+const copyBtn = document.getElementById('copy-btn');
+const downloadBtn = document.getElementById('download-btn');
+const tikzCopyBtn = document.getElementById('tikz-copy-btn');
+const tikzDownloadBtn = document.getElementById('tikz-download-btn');
+copyBtn.addEventListener('click', () => copyWithFeedback(exportText(), copyBtn, '棋譜をコピーしました。'));
+downloadBtn.addEventListener('click', () => downloadText(exportText(), 'upperhand-kifu.txt', downloadBtn));
+tikzCopyBtn.addEventListener('click', () => copyWithFeedback(exportTikz(), tikzCopyBtn, 'TikZ をコピーしました。'));
+tikzDownloadBtn.addEventListener('click', () => downloadText(exportTikz(), 'upperhand-kifu.tex', tikzDownloadBtn));
 
 document.getElementById('undo-btn').addEventListener('click', () => {
   stopPlayback();
