@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 
 // バージョン表記（更新するときはここだけ書き換える）
-const VERSION = '2.1.0';
+const VERSION = '0.2.0';
 const VERSION_DATE = '2026-12-02';
 document.getElementById('version').textContent = `UpperHand 3D Visualizer v${VERSION} (${VERSION_DATE})`;
 
@@ -323,25 +323,65 @@ function loadKifu(text) {
   );
 }
 
-async function copyKifu() {
-  const text = exportText();
+async function copyText(text, message) {
   try {
     await navigator.clipboard.writeText(text);
   } catch {
-    cuiInput.select();
+    // クリップボード API が使えない環境向けの代替手段
+    const tmp = document.createElement('textarea');
+    tmp.value = text;
+    document.body.appendChild(tmp);
+    tmp.select();
     document.execCommand('copy');
+    tmp.remove();
   }
-  setStatus('棋譜をコピーしました。');
+  setStatus(message);
 }
 
-function downloadKifu() {
-  const blob = new Blob([exportText() + '\n'], { type: 'text/plain' });
+function downloadText(text, filename) {
+  const blob = new Blob([text + '\n'], { type: 'text/plain' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = 'upperhand-kifu.txt';
+  a.download = filename;
   a.click();
   URL.revokeObjectURL(url);
+}
+
+// ------------------------------------------------------------
+// TikZ 出力
+//   \putstone{k}{x}{z}{手数}{色}
+//   連鎖（自動配置）で置かれたコマは、きっかけになった手の手数に ' を付ける（例: 4'）
+//   中立コマは出力しない（\drawboard 側で描く前提）
+// ------------------------------------------------------------
+const TIKZ_COLORS = { R: 'black', B: 'white', G: 'gray' };
+
+function exportTikz() {
+  const { pieces } = simulate(moves.length);
+  const stones = pieces
+    .filter((p) => p.moveIndex >= 0) // 中立コマは除く
+    .map((p) => {
+      const label = `${p.moveIndex + 1}${p.auto ? "'" : ''}`;
+      const color = TIKZ_COLORS[p.c] ?? 'gray';
+      return `      \\putstone{${p.k}}{${p.x + 1}}{${p.z + 1}}{${label}}{${color}}`;
+    });
+
+  return [
+    '\\begin{figure}[H]',
+    '  \\centering',
+    '  \\begin{tikzpicture}',
+    '    \\begin{scope}',
+    `      \\pgfmathsetmacro{\\M}{${sizeM}} %横`,
+    `      \\pgfmathsetmacro{\\N}{${sizeN}} %縦`,
+    `      \\pgfmathsetmacro{\\K}{${maxLevel()}} %段目まで`,
+    '      \\drawboard',
+    ...stones,
+    '    \\end{scope}',
+    '  \\end{tikzpicture}',
+    '  \\caption{}',
+    '  \\label{}',
+    '\\end{figure}',
+  ].join('\n');
 }
 
 // ============================================================
@@ -475,8 +515,10 @@ sizeNSelect.addEventListener('change', handleSizeChange);
 document.querySelectorAll('input[name="piece-color"]').forEach((r) => r.addEventListener('change', updateGhost));
 
 document.getElementById('apply-btn').addEventListener('click', () => loadKifu(cuiInput.value));
-document.getElementById('copy-btn').addEventListener('click', copyKifu);
-document.getElementById('download-btn').addEventListener('click', downloadKifu);
+document.getElementById('copy-btn').addEventListener('click', () => copyText(exportText(), '棋譜をコピーしました。'));
+document.getElementById('download-btn').addEventListener('click', () => downloadText(exportText(), 'upperhand-kifu.txt'));
+document.getElementById('tikz-copy-btn').addEventListener('click', () => copyText(exportTikz(), 'TikZ をコピーしました。'));
+document.getElementById('tikz-download-btn').addEventListener('click', () => downloadText(exportTikz(), 'upperhand-kifu.tex'));
 
 document.getElementById('undo-btn').addEventListener('click', () => {
   stopPlayback();
