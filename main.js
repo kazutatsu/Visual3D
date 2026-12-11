@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 
 // バージョン表記（更新するときはここだけ書き換える）
-const VERSION = '0.2.4';
+const VERSION = '0.3.2';
 const VERSION_DATE = '2026-12-02';
 document.getElementById('version').textContent = `UpperHand 3D Visualizer v${VERSION} (${VERSION_DATE})`;
 
@@ -40,6 +40,7 @@ let sizeM = 5; // 横のマス数（x 方向）
 let sizeN = 5; // 縦のマス数（z 方向）
 let moves = []; // { k, x, z, c }
 let step = 0;
+let limits = { R: 1, B: 1 }; // 持ちコマ数（R=先手, B=後手）。createBoard で盤面サイズに合わせて初期化
 let state = { map: new Map(), pieces: [] };
 let playTimer = null;
 
@@ -56,6 +57,25 @@ const colorOf = (c) => COLORS[c] ?? 0xffffff;
 // ============================================================
 const key = (k, x, z) => `${k},${x},${z}`;
 const maxLevel = () => Math.min(sizeM, sizeN);
+
+// 持ちコマ数の初期値
+//   ピラミッドの総数 T = Σ_{k=1..a} (m-k+1)(n-k+1) = a(a+1)(3b-a+1)/6   （a=min(m,n), b=max(m,n)）
+//   中立コマがあれば（m,n が両方奇数）1 を引いて N とし、2人で分ける。
+//   N が奇数なら先手（R）が1つ多い: 先手 = ceil(N/2), 後手 = floor(N/2)
+function pyramidTotal(m, n) {
+  const a = Math.min(m, n);
+  const b = Math.max(m, n);
+  return (a * (a + 1) * (3 * b - a + 1)) / 6;
+}
+
+function defaultLimits() {
+  const neutral = sizeM % 2 === 1 && sizeN % 2 === 1 ? 1 : 0;
+  const n = pyramidTotal(sizeM, sizeN) - neutral;
+  return { R: Math.max(1, Math.ceil(n / 2)), B: Math.max(1, Math.floor(n / 2)) };
+}
+
+// 色ごとの持ちコマ数（R 以外は後手と同じ数として扱う）
+const limitOf = (c) => (c === 'R' ? limits.R : limits.B);
 
 function isInBounds(k, x, z) {
   return (
@@ -92,10 +112,20 @@ function majorityColor(supports) {
 function simulate(upto) {
   const map = new Map();
   const pieces = [];
+  const placed = {}; // 色ごとに置いたコマの数（自動配置も含む。中立コマは除く）
+  let winner = null; // 持ちコマを先に全て置き終えた色
+  let winMove = -1;  // そのコマが置かれた手のインデックス
   const put = (k, x, z, c, moveIndex, auto) => {
     const p = { k, x, z, c, moveIndex, auto };
     map.set(key(k, x, z), p);
     pieces.push(p);
+    if (c !== NEUTRAL) {
+      placed[c] = (placed[c] || 0) + 1;
+      if (winner === null && placed[c] >= limitOf(c)) {
+        winner = c;
+        winMove = moveIndex;
+      }
+    }
   };
 
   // 奇数×奇数の盤面は、1段目の中央に中立コマを置いてから始める
@@ -127,7 +157,7 @@ function simulate(upto) {
       }
     }
   }
-  return { map, pieces };
+  return { map, pieces, placed, winner, winMove };
 }
 
 // ============================================================
@@ -166,6 +196,10 @@ function clearPieces() {
 // 選んでいる段で、いま置ける場所だけにマーカーを出す（クリック判定にも使う）
 function rebuildSlots() {
   while (slotGroup.children.length > 0) slotGroup.remove(slotGroup.children[0]);
+  if (state.winner) {
+    slotInfo.textContent = 'ゲーム終了です。';
+    return;
+  }
   for (let k = 1; k <= maxLevel(); k++) {
     for (let x = 0; x <= sizeM - k; x++) {
       for (let z = 0; z <= sizeN - k; z++) {
@@ -200,6 +234,7 @@ function createBoard(m, n) {
   }
 
   controls.target.set(0, 0, 0);
+  limits = defaultLimits();
   moves = [];
   step = 0;
   hideGhost();
@@ -232,6 +267,8 @@ function renderPieces() {
 const sizeMSelect = document.getElementById('board-m-select');
 const sizeNSelect = document.getElementById('board-n-select');
 const slotInfo = document.getElementById('slot-info');
+const stockInfo = document.getElementById('stock-info');
+const resultEl = document.getElementById('result');
 const autoToggle = document.getElementById('auto-toggle');
 const cuiInput = document.getElementById('cui-input');
 const statusEl = document.getElementById('status');
@@ -260,6 +297,16 @@ function updateUI() {
   nextBtn.disabled = lastBtn.disabled = step >= moves.length;
   playBtn.disabled = moves.length === 0;
   playBtn.textContent = playTimer ? '⏸ 停止' : '▶ 再生';
+  // 残りの持ちコマと勝敗の表示
+  const players = [['R', '先手'], ['B', '後手']];
+  if (state.placed.G) players.push(['G', '']);
+  stockInfo.textContent = players
+    .map(([c, name]) => {
+      const left = Math.max(0, limitOf(c) - (state.placed[c] || 0));
+      return `${name ? name + ' ' : ''}${c}: 残り ${left} / ${limitOf(c)}`;
+    })
+    .join('\n');
+  resultEl.textContent = state.winner ? `🏆 ${state.winner} の勝ち（持ちコマを全て置きました）` : '';
   cuiInput.value = exportText();
   tikzOutput.value = exportTikz();
 }
@@ -297,7 +344,7 @@ function loadKifu(text) {
   moves = loaded; // simulate は moves を見るので、読み込み中のリストを指しておく
 
   for (const token of tokens) {
-    if (/^size=/i.test(token)) continue;
+    if (/^(size|pieces)=/i.test(token)) continue;
     const parts = token.split(',');
     if (parts.length !== 4) { skipped.push(token); continue; }
 
@@ -307,8 +354,9 @@ function loadKifu(text) {
     const c = parts[3].trim().toUpperCase();
 
     // ここまでの手を再生した盤面で、置ける手かどうかを確かめる
-    const { map } = simulate(loaded.length);
-    if (!c || c === NEUTRAL || !canPlace(k, x, z, map)) {
+    const sim = simulate(loaded.length);
+    const { map } = sim;
+    if (sim.winner || !c || c === NEUTRAL || !canPlace(k, x, z, map)) {
       skipped.push(token);
       continue;
     }
@@ -500,7 +548,7 @@ function placePiece(cell) {
   const { k, x, z } = cell;
   const c = selectedColor();
 
-  if (!canPlace(k, x, z, state.map)) return;
+  if (state.winner || !canPlace(k, x, z, state.map)) return;
 
   stopPlayback();
   // 途中の手から置いた場合は、それ以降の手を捨てて分岐する
