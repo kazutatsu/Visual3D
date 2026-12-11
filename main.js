@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 
 // バージョン表記（更新するときはここだけ書き換える）
-const VERSION = '0.3.2';
+const VERSION = '0.3.3';
 const VERSION_DATE = '2026-12-02';
 document.getElementById('version').textContent = `UpperHand 3D Visualizer v${VERSION} (${VERSION_DATE})`;
 
@@ -258,6 +258,7 @@ function renderPieces() {
     piecesGroup.add(mesh);
   }
   rebuildSlots();
+  syncTurnColor();
   updateUI();
 }
 
@@ -287,6 +288,18 @@ const selectedColor = () => document.querySelector('input[name="piece-color"]:ch
 
 function setStatus(msg) {
   statusEl.textContent = msg;
+}
+
+// 自動交代がオンのとき、置く色を「いま表示している最後の手と反対の色」にそろえる
+// （棋譜の読み込み・巻き戻し・再生のあとでも、次の手番の色になる）
+function syncTurnColor() {
+  if (!autoToggle.checked) return;
+  let next = 'R'; // まだ1手も置かれていなければ先手（R）
+  if (step > 0) {
+    const last = moves[step - 1].c;
+    next = last === 'R' ? 'B' : last === 'B' ? 'R' : null; // G は交代の対象外
+  }
+  if (next) document.querySelector(`input[name="piece-color"][value="${next}"]`).checked = true;
 }
 
 function updateUI() {
@@ -556,11 +569,6 @@ function placePiece(cell) {
   moves.push({ k, x, z, c });
   step = moves.length;
 
-  if (autoToggle.checked && (c === 'R' || c === 'B')) {
-    const next = c === 'R' ? 'B' : 'R';
-    document.querySelector(`input[name="piece-color"][value="${next}"]`).checked = true;
-  }
-
   renderPieces();
 
   const autoCount = state.pieces.filter((p) => p.auto && p.moveIndex === step - 1).length;
@@ -598,6 +606,7 @@ function handleSizeChange() {
 sizeMSelect.addEventListener('change', handleSizeChange);
 sizeNSelect.addEventListener('change', handleSizeChange);
 
+autoToggle.addEventListener('change', () => { syncTurnColor(); updateGhost(); });
 document.querySelectorAll('input[name="piece-color"]').forEach((r) => r.addEventListener('change', updateGhost));
 
 document.getElementById('apply-btn').addEventListener('click', () => loadKifu(cuiInput.value));
